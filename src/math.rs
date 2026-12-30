@@ -94,7 +94,7 @@ impl Matrix {
                 }
             }
             Matrix::I8 { cols, data, scales, woven } => {
-                assert!(row % 4 == 0, "int8 rows are read in groups of 4");
+                assert!(row.is_multiple_of(4), "int8 rows are read in groups of 4");
                 let blocks = cols.div_ceil(BLOCK);
                 let (xs, x) = (&x.scales[vector * blocks..][..blocks], &x.i8s[vector * cols..][..*cols]);
                 let groups = data[row * cols..].chunks(4 * cols).zip(scales[row * blocks..].chunks_exact(4 * blocks));

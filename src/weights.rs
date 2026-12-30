@@ -41,7 +41,7 @@ impl Config {
                 && c.num_key_value_heads > 0
                 && c.hidden_size.is_multiple_of(c.num_attention_heads)
                 && c.num_attention_heads.is_multiple_of(c.num_key_value_heads)
-                && c.head_dim() % 4 == 0,
+                && c.head_dim().is_multiple_of(4),
             "inconsistent attention sizes"
         );
         Ok(c)
