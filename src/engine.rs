@@ -361,8 +361,9 @@ impl Worker {
             match finish {
                 Some(finish) => {
                     let usage = Usage { prompt: a.job.request.prompt.len(), cached: a.cached, generated: a.generated() };
-                    let _ = a.job.events.send(Event::Done(finish, usage));
+                    // Counted first, so whoever gets the answer also finds it in the metrics.
                     self.stats.finished.fetch_add(1, Relaxed);
+                    let _ = a.job.events.send(Event::Done(finish, usage));
                 }
                 None => {
                     self.stats.cancelled.fetch_add(1, Relaxed);
