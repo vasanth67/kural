@@ -1,0 +1,146 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Kural dashboard</title>
+<style>
+  :root { color-scheme: light dark; --page: light-dark(#f9f9f9, #0b0b0b); --surface: light-dark(#fff, #191919); --ink: light-dark(#191919, #efefef); --ink2: light-dark(#666, #9c9c9c);
+    --grid: light-dark(#e7e7e7, #303030); --axis: light-dark(#c2c2c2, #474747); --ring: light-dark(rgb(11 11 11 / .1), rgb(255 255 255 / .1)); --s1: light-dark(#257de0, #338ced); --s2: light-dark(#f47230, #e76624) }
+  * { box-sizing: border-box }
+  body { margin: 0; background: var(--page); color: var(--ink); font: 15px/1.45 system-ui, -apple-system, "Segoe UI", sans-serif }
+  .wrap { width: min(1080px, 100% - 32px); margin: 0 auto; padding: 20px 0 40px }
+  header { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: baseline; gap: 4px 16px; margin-bottom: 16px }
+  h1 { font-size: 20px; margin: 0 }
+  h2 { font-size: 15px; margin: 0 }
+  a { color: var(--s1) }
+  #state { color: var(--ink2); font-size: 13px }
+  .tiles { display: grid; grid-template-columns: repeat(4, 1fr); gap: 12px; margin-bottom: 12px }
+  .charts { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px }
+  .card { background: var(--surface); border: 1px solid var(--ring); border-radius: 10px; padding: 14px 16px; min-width: 0 }
+  .name { color: var(--ink2); font-size: 13px }
+  .value { font-size: 28px; font-weight: 600; line-height: 1.25 }
+  .legend { display: flex; gap: 14px; font-size: 13px; color: var(--ink2); min-height: 20px }
+  .legend i { display: inline-block; width: 14px; height: 2px; vertical-align: middle; margin-right: 6px }
+  .plot { position: relative }
+  svg { display: block; width: 100%; height: 190px; overflow: visible }
+  svg text { fill: var(--ink2); font-size: 12px; font-variant-numeric: tabular-nums }
+  .tip { position: absolute; top: 4px; pointer-events: none; background: var(--surface); border: 1px solid var(--ring); box-shadow: 0 2px 10px rgb(0 0 0 / .15); border-radius: 8px; padding: 6px 10px; font-size: 13px; white-space: nowrap }
+  .tip b { font-variant-numeric: tabular-nums }
+  details { margin-top: 12px }
+  table { border-collapse: collapse; width: 100%; font-variant-numeric: tabular-nums; margin-top: 8px }
+  th, td { text-align: right; padding: 4px 8px; border-bottom: 1px solid var(--grid); font-weight: 400 }
+  th:first-child, td:first-child { text-align: left }
+  th { color: var(--ink2) }
+  .scroll { max-height: 280px; overflow: auto }
+  @media (max-width: 720px) { .tiles { grid-template-columns: repeat(2, 1fr) } .charts { grid-template-columns: minmax(0, 1fr) } }
+</style>
+<div class="wrap">
+  <header><h1>Kural dashboard</h1><span id="state" role="status">Connecting</span><a href="/">Open chat</a></header>
+  <section class="tiles" id="tiles"></section>
+  <section class="charts" id="charts"></section>
+  <details class="card"><summary>Show the numbers as a table</summary><div class="scroll"><table id="table"></table></div></details>
+</div>
+<script>
+const SPAN = 120, points = [];   // The last two minutes, one point per second.
+const whole = v => Math.round(v).toLocaleString(), ms = v => v < 10 ? v.toFixed(1) : whole(v);
+const charts = [
+  { title: "Tokens written per second", series: [["speed", "Tokens per second", "--s1"]], show: whole, least: 100 },
+  { title: "Requests", series: [["active", "Being answered", "--s1"], ["queued", "Waiting", "--s2"]], show: whole, least: 4 },
+  { title: "Time to first word, in milliseconds", series: [["first", "Average of the last 5 seconds", "--s1"]], show: ms, least: 20 },
+  { title: "Prompt tokens reused, in percent", series: [["reused", "Over the last 5 seconds", "--s1"]], show: whole, least: 100 },
+];
+const tiles = [["Tokens per second now", "speed", whole], ["Being answered", "active", whole], ["Waiting", "queued", whole], ["Answers finished", "finished", whole]];
+const NS = "http://www.w3.org/2000/svg";
+function add(parent, tag, attrs = {}, text) {
+  const e = parent instanceof SVGElement || tag === "svg" ? document.createElementNS(NS, tag) : document.createElement(tag);
+  for (const k in attrs) e.setAttribute(k, attrs[k]);
+  if (text !== undefined) e.textContent = text;
+  parent.append(e);
+  return e;
+}
+const $ = id => document.getElementById(id);
+for (const t of tiles) { const c = add($("tiles"), "div", { class: "card" }); add(c, "div", { class: "name" }, t[0]); t.value = add(c, "div", { class: "value" }, "–"); }
+for (const c of charts) {
+  const card = add($("charts"), "div", { class: "card" });
+  add(card, "h2", {}, c.title);
+  const legend = add(card, "div", { class: "legend" });
+  if (c.series.length > 1) for (const s of c.series) { const l = add(legend, "span"); add(l, "i", { style: `background:var(${s[2]})` }); l.append(s[1]); }
+  else if (c.series[0][1].includes("last")) legend.textContent = c.series[0][1];
+  c.plot = add(card, "div", { class: "plot" });
+  c.svg = add(c.plot, "svg", { role: "img", "aria-label": c.title });
+  c.tip = add(c.plot, "div", { class: "tip", hidden: "" });
+  c.plot.onpointermove = e => { c.hover = e.clientX - c.plot.getBoundingClientRect().left; draw(c); };
+  c.plot.onpointerleave = () => { c.hover = null; draw(c); };
+}
+function nice(v) { const p = 10 ** Math.floor(Math.log10(v)); return [1, 2, 4, 5, 10].map(m => m * p).find(m => m >= v); }
+function draw(c) {
+  const w = c.plot.clientWidth, h = 190, left = 44, right = 8, top = 10, bottom = 24, now = points.at(-1)?.t ?? 0;
+  const values = points.flatMap(p => c.series.map(s => p[s[0]])).filter(v => v != null);
+  const max = nice(Math.max(c.least, ...values));
+  const x = t => left + (w - left - right) * (1 - (now - t) / SPAN), y = v => top + (h - top - bottom) * (1 - v / max);
+  c.svg.replaceChildren(); c.svg.setAttribute("viewBox", `0 0 ${w} ${h}`);
+  for (const f of [0, .5, 1]) {
+    add(c.svg, "line", { x1: left, x2: w - right, y1: y(max * f), y2: y(max * f), stroke: f ? "var(--grid)" : "var(--axis)" });
+    add(c.svg, "text", { x: left - 8, y: y(max * f) + 4, "text-anchor": "end" }, whole(max * f));
+  }
+  add(c.svg, "text", { x: left, y: h - 6 }, "2 min ago");
+  add(c.svg, "text", { x: w - right, y: h - 6, "text-anchor": "end" }, "now");
+  for (const [key, , color] of c.series) {
+    let d = "", drawing = false;
+    points.forEach((p, i) => {
+      if (p[key] == null) { drawing = false; return; }
+      const alone = !drawing && points[i + 1]?.[key] == null;
+      d += `${drawing ? "L" : "M"}${x(p.t).toFixed(1)} ${y(p[key]).toFixed(1)}${alone ? "h.1" : ""}`; drawing = true;
+    });
+    add(c.svg, "path", { d, fill: "none", stroke: `var(${color})`, "stroke-width": 2, "stroke-linejoin": "round", "stroke-linecap": "round" });
+  }
+  c.tip.hidden = c.hover == null || !points.length;
+  if (c.tip.hidden) return;
+  const p = points.reduce((a, b) => Math.abs(x(b.t) - c.hover) < Math.abs(x(a.t) - c.hover) ? b : a);
+  add(c.svg, "line", { x1: x(p.t), x2: x(p.t), y1: top, y2: h - bottom, stroke: "var(--axis)" });
+  c.tip.replaceChildren();
+  add(c.tip, "div", { class: "name" }, new Date(p.wall).toLocaleTimeString());
+  for (const [key, name, color] of c.series) {
+    if (p[key] != null) add(c.svg, "circle", { cx: x(p.t), cy: y(p[key]), r: 4, fill: `var(${color})`, stroke: "var(--surface)", "stroke-width": 2 });
+    const row = add(c.tip, "div");
+    if (c.series.length > 1) row.append(name + " ");
+    add(row, "b", {}, p[key] == null ? "nothing to measure" : c.show(p[key]));
+  }
+  c.tip.style.left = Math.max(0, Math.min(w - c.tip.offsetWidth, x(p.t) + (x(p.t) > w / 2 ? -c.tip.offsetWidth - 10 : 10))) + "px";
+}
+const read = text => Object.fromEntries(text.split("\n").filter(l => l && l[0] !== "#").map(l => { const i = l.lastIndexOf(" "); return [l.slice(0, i), +l.slice(i + 1)]; }));
+function render() {
+  const p = points.at(-1);
+  for (const t of tiles) t.value.textContent = p && p[t[1]] != null ? t[2](p[t[1]]) : "–";
+  charts.forEach(draw);
+  if (!document.querySelector("details").open) return;
+  const cols = charts.flatMap(c => c.series.map(s => [c.series.length > 1 ? s[1] : c.title, s[0], c.show])), table = $("table");
+  table.replaceChildren();
+  const head = add(table, "tr"); ["Time", ...cols.map(c => c[0])].forEach(n => add(head, "th", { scope: "col" }, n));
+  for (const p of points.slice().reverse()) { const r = add(table, "tr"); add(r, "td", {}, new Date(p.wall).toLocaleTimeString()); cols.forEach(c => add(r, "td", {}, p[c[1]] == null ? "–" : c[2](p[c[1]]))); }
+}
+document.querySelector("details").ontoggle = render;
+const past = [];
+async function tick() {
+  try {
+    const m = read(await (await fetch("/metrics", { signal: AbortSignal.timeout(3000) })).text()), t = performance.now() / 1000;
+    // A restarted server counts from zero again, so old numbers can't be compared.
+    if (past.length && m.kural_steps_total < past.at(-1).m.kural_steps_total) past.length = 0;
+    past.push({ t, m }); while (past.length > 6) past.shift();
+    const change = (k, from) => m[k] - from.m[k], a = past.at(-2), b = past[0];
+    const p = { t, wall: Date.now(), active: m.kural_requests_active, queued: m.kural_requests_queued, finished: m['kural_requests_total{result="finished"}'] };
+    if (a) {
+      p.speed = change('kural_tokens_total{kind="generated"}', a) / (t - a.t);
+      const n = change("kural_first_token_seconds_count", b), read = change('kural_tokens_total{kind="prompt"}', b);
+      p.first = n ? change("kural_first_token_seconds_sum", b) / n * 1000 : null;
+      p.reused = read ? Math.min(100, change('kural_tokens_total{kind="prompt_cached"}', b) / read * 100) : null;
+    }
+    points.push(p); while (points[0].t < t - SPAN) points.shift();
+    $("state").textContent = "Live, updated every second";
+    render();
+  } catch { $("state").textContent = "Can't reach the server. Trying again."; }
+  setTimeout(tick, 1000);
+}
+tick(); addEventListener("resize", () => charts.forEach(draw));
+</script>
+</html>

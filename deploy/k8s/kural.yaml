@@ -1,0 +1,92 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata: { name: kural }
+spec:
+  # replicas is left out on purpose: the autoscaler below owns it.
+  selector: { matchLabels: { app: kural } }
+  strategy:
+    # Add a new pod before removing an old one, so capacity never drops.
+    rollingUpdate: { maxSurge: 1, maxUnavailable: 0 }
+  template:
+    metadata: { labels: { app: kural } }
+    spec:
+      automountServiceAccountToken: false # Kural never talks to Kubernetes
+      # Time for the pause below plus the answers still being written.
+      terminationGracePeriodSeconds: 60
+      securityContext:
+        runAsNonRoot: true
+        seccompProfile: { type: RuntimeDefault }
+      topologySpreadConstraints:
+        - maxSkew: 1
+          topologyKey: kubernetes.io/hostname
+          whenUnsatisfiable: ScheduleAnyway
+          labelSelector: { matchLabels: { app: kural } }
+      containers:
+        - name: kural
+          image: kural:dev
+          imagePullPolicy: IfNotPresent
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities: { drop: [ALL] }
+          env:
+            # Together these cap memory at about 1.1 GB, under the limit below.
+            - { name: KURAL_MAX_ACTIVE, value: '8' }
+            - { name: KURAL_CONTEXT, value: '2048' }
+            - { name: KURAL_PREFIX_CACHE_MB, value: '128' }
+            - { name: KURAL_MAX_QUEUE, value: '32' }
+            # As many threads as the CPU limit. More would only get in each other's way.
+            - { name: KURAL_THREADS, value: '2' }
+          ports: [{ name: http, containerPort: 8080 }]
+          lifecycle:
+            # A stopping pod still gets new requests until every node has heard
+            # about it, so keep answering for a moment before shutting down.
+            preStop: { sleep: { seconds: 5 } }
+          startupProbe:
+            httpGet: { path: /health, port: http }
+            periodSeconds: 1
+            failureThreshold: 60
+          readinessProbe:
+            httpGet: { path: /health, port: http }
+            periodSeconds: 2
+            timeoutSeconds: 2
+          livenessProbe:
+            httpGet: { path: /health, port: http }
+            periodSeconds: 10
+            timeoutSeconds: 5
+          resources:
+            requests: { cpu: '1', memory: 768Mi }
+            limits: { cpu: '2', memory: 1536Mi }
+---
+apiVersion: v1
+kind: Service
+metadata: { name: kural }
+spec:
+  type: NodePort
+  selector: { app: kural }
+  ports: [{ port: 80, targetPort: http, nodePort: 30080 }]
+---
+apiVersion: autoscaling/v2
+kind: HorizontalPodAutoscaler
+metadata: { name: kural }
+spec:
+  scaleTargetRef: { apiVersion: apps/v1, kind: Deployment, name: kural }
+  minReplicas: 2 # one can fail without an outage
+  maxReplicas: 4
+  metrics:
+    - type: Resource
+      resource: { name: cpu, target: { type: Utilization, averageUtilization: 120 } } # of the 1 CPU requested; the limit is 2
+  behavior:
+    scaleUp:
+      stabilizationWindowSeconds: 0
+      policies: [{ type: Pods, value: 1, periodSeconds: 15 }]
+    scaleDown:
+      stabilizationWindowSeconds: 120
+---
+# Voluntary disruptions, such as draining a node for an upgrade, must leave one running.
+apiVersion: policy/v1
+kind: PodDisruptionBudget
+metadata: { name: kural }
+spec:
+  minAvailable: 1
+  selector: { matchLabels: { app: kural } }

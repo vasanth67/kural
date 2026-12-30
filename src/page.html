@@ -1,0 +1,96 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Kural</title>
+<style>
+  :root { color-scheme: light dark; --line: light-dark(#d5d9d6, #333a36); --soft: light-dark(#eef2ef, #1e2421); --accent: light-dark(#0b6b4f, #58c79f); }
+  * { box-sizing: border-box }
+  body { margin: 0; height: 100dvh; display: grid; grid-template-rows: auto 1fr auto; font: 16px/1.55 system-ui, sans-serif; background: light-dark(#fbfcfb, #141816); }
+  header, form, main > * { width: min(760px, 100% - 32px); margin-inline: auto }
+  header { display: flex; justify-content: space-between; align-items: baseline; gap: 16px; padding: 16px 0 12px; border-bottom: 1px solid var(--line) }
+  h1 { font-size: 20px; margin: 0 }
+  header div { font-size: 13px; text-align: right }
+  header a { color: var(--accent) }
+  #stats { font-variant-numeric: tabular-nums; opacity: .75 }
+  main { overflow-y: auto; padding: 16px 0 }
+  .m { white-space: pre-wrap; overflow-wrap: anywhere; margin-bottom: 16px }
+  .user { background: var(--soft); border-radius: 10px; padding: 10px 14px }
+  .error { color: light-dark(#a3271b, #ff9a8c) }
+  .note { font-size: 13px; opacity: .7; margin-top: 4px }
+  form { display: grid; grid-template-columns: 1fr auto; gap: 8px; padding: 12px 0 16px }
+  textarea { font: inherit; color: inherit; background: transparent; border: 1px solid var(--line); border-radius: 10px; padding: 10px 12px; resize: none; height: 48px }
+  button { font: inherit; font-weight: 600; border: 0; border-radius: 10px; padding: 0 20px; background: var(--accent); color: light-dark(#fff, #0c1a14); cursor: pointer }
+  label { font-size: 14px; grid-column: 1 / -1 }
+  :focus-visible { outline: 2px solid var(--accent); outline-offset: 2px }
+</style>
+<header><h1>Kural</h1><div><span id="stats"></span> · <a href="/dashboard">Dashboard</a></div></header>
+<main id="log" aria-live="polite"><p id="hint">A small language model running on an engine written from scratch in Rust. It is only 135 million parameters, so expect mistakes.</p></main>
+<form id="form">
+  <textarea id="text" aria-label="Message" placeholder="Ask something" autofocus></textarea>
+  <button id="go">Send</button>
+  <label><input type="checkbox" id="json"> Answer in valid JSON</label>
+</form>
+<script>
+const $ = id => document.getElementById(id), messages = [];
+let stop = null;
+function bubble(cls, text) {
+  const e = document.createElement("div");
+  e.className = "m " + cls; e.textContent = text; $("log").append(e);
+  $("log").scrollTop = $("log").scrollHeight;
+  return e;
+}
+$("text").onkeydown = e => { if (e.key === "Enter" && !e.shiftKey && !e.isComposing) { e.preventDefault(); $("form").requestSubmit(); } };
+$("form").onsubmit = async e => {
+  e.preventDefault();
+  if (stop) return stop.abort();
+  const text = $("text").value.trim();
+  if (!text) return;
+  $("text").value = ""; $("hint")?.remove();
+  bubble("user", text);
+  messages.push({ role: "user", content: text });
+  const out = bubble("bot", ""), start = performance.now();
+  let answer = "", first = 0, usage = null;
+  stop = new AbortController(); $("go").textContent = "Stop";
+  try {
+    const body = { messages, stream: true, stream_options: { include_usage: true } };
+    if ($("json").checked) body.response_format = { type: "json_object" };
+    const r = await fetch("/v1/chat/completions", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body), signal: stop.signal });
+    if (!r.ok) throw new Error((await r.json()).error.message);
+    const reader = r.body.pipeThrough(new TextDecoderStream()).getReader();
+    let buffer = "";
+    for (;;) {
+      const { value, done } = await reader.read();
+      if (done) break;
+      buffer += value;
+      const lines = buffer.split("\n"); buffer = lines.pop();
+      for (const line of lines) {
+        if (!line.startsWith("data: {")) continue;
+        const d = JSON.parse(line.slice(6));
+        if (d.error) throw new Error(d.error.message);
+        if (d.usage) usage = d.usage;
+        const t = d.choices[0]?.delta.content;
+        if (t) { first ||= performance.now(); answer += t; out.textContent = answer; $("log").scrollTop = $("log").scrollHeight; }
+      }
+    }
+    if (usage) {
+      const seconds = (performance.now() - first) / 1000, note = document.createElement("div");
+      note.className = "note";
+      note.textContent = `${usage.completion_tokens} tokens, ${Math.round(usage.completion_tokens / Math.max(seconds, .001))} per second, first after ${Math.round(first - start)} ms, ${usage.prompt_tokens_details.cached_tokens} of ${usage.prompt_tokens} prompt tokens reused`;
+      out.append(note);
+    }
+  } catch (err) {
+    if (err.name !== "AbortError") bubble("error", err.message);
+  }
+  if (answer) messages.push({ role: "assistant", content: answer }); else messages.pop();
+  stop = null; $("go").textContent = "Send"; $("text").focus();
+};
+async function stats() {
+  try {
+    const t = await (await fetch("/metrics")).text(), v = n => t.match(new RegExp("^" + n + " (\\S+)", "m"))?.[1] ?? "0";
+    $("stats").textContent = `${v("kural_requests_active")} active, ${v("kural_requests_queued")} waiting, ${(+v('kural_tokens_total\\{kind="generated"\\}')).toLocaleString()} tokens written`;
+  } catch { $("stats").textContent = "server not reachable"; }
+}
+stats(); setInterval(stats, 2000);
+</script>
+</html>
